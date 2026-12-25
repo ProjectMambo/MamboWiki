@@ -22,7 +22,7 @@ The active configuration references these groups of software:
 - Fcitx5 with Pinyin and Mozc input methods.
 - Bitwarden Desktop Flatpak 2026.2.1 or newer, `hyprpolkitagent`, Polkit, and Howdy for optional vault unlock through system authentication.
 - Avizo volume/brightness helpers, Playerctl, Cliphist, wl-clipboard, wl-kbptr, Quickshell with HyprQuickFrame, and the screenshot tools used by that shell.
-- Timeshift, Pika Backup, Borg, libnotify, and util-linux for the coordinated host backup timer, repository backup, notifications, locking, and mount lifecycle.
+- Timeshift, Pika Backup, Borg, rsync, exfatprogs, libnotify, and util-linux for coordinated backups, guarded Insta360 imports, notifications, locking, and mount lifecycles.
 - A Lua runtime for the vendored MamboColour API and repository checks. MamboColour itself is pinned and copied under `vendor/mambocolour/`; neither an adjacent provider checkout nor the former `mbcolor` command is an installation dependency. MamboFont is not an installation dependency.
 
 The repository does not install system packages or enable services. `manifest/packages.tsv` records the reviewed Arch, foreign/AUR, and Flatpak applications for this workstation; `manifest/services.tsv` records intended system and user enablement. They are a host profile, not an unattended bootstrap or a minimal dependency list.
@@ -144,7 +144,7 @@ The adapter script emits the dark UI roles and 12 deterministic numbered accents
 
 ## Apply host-specific system policy
 
-Files below `system/hosts/` are root-owned machine policy, not Stow packages. Inspect and apply them individually. The FA507XV profile records SDDM autologin, Fcitx environment variables, stable storage mounts, the backup script and timer, Timeshift policy, the Hyprlock PAM addition, NetworkManager's Wi-Fi power policy, and the Bitwarden/Howdy system-authentication path:
+Files below `system/hosts/` are root-owned machine policy, not Stow packages. Inspect and apply them individually. The FA507XV profile records SDDM autologin, Fcitx environment variables, stable storage mounts, the backup and Insta360 import scripts, the backup trigger and timer, Timeshift policy, the Hyprlock PAM addition, NetworkManager's Wi-Fi power policy, and the Bitwarden/Howdy system-authentication path:
 
 ```bash
 diff -u /etc/sddm.conf system/hosts/fa507xv/etc/sddm.conf
@@ -156,10 +156,14 @@ diff -u \
         system/hosts/fa507xv/etc/timeshift/timeshift.json)
 diff -u /etc/systemd/system/mambodot-backup.service \
     system/hosts/fa507xv/etc/systemd/system/mambodot-backup.service
+diff -u /etc/systemd/system/mambodot-backup-trigger.service \
+    system/hosts/fa507xv/etc/systemd/system/mambodot-backup-trigger.service
 diff -u /etc/systemd/system/mambodot-backup.timer \
     system/hosts/fa507xv/etc/systemd/system/mambodot-backup.timer
 diff -u /usr/local/bin/mambodot-backup \
     system/hosts/fa507xv/usr/local/bin/mambodot-backup
+diff -u /usr/local/bin/mambodot-insta360-import \
+    system/hosts/fa507xv/usr/local/bin/mambodot-insta360-import
 diff -u /etc/pam.d/hyprlock system/hosts/fa507xv/etc/pam.d/hyprlock
 diff -u /etc/pam.d/hyprlock-initial system/hosts/fa507xv/etc/pam.d/hyprlock-initial
 diff -u /usr/lib/pam.d/polkit-1 system/hosts/fa507xv/etc/pam.d/polkit-1
@@ -186,11 +190,17 @@ sudo install --backup=numbered -D -m 0644 \
     system/hosts/fa507xv/etc/systemd/system/mambodot-backup.service \
     /etc/systemd/system/mambodot-backup.service
 sudo install --backup=numbered -D -m 0644 \
+    system/hosts/fa507xv/etc/systemd/system/mambodot-backup-trigger.service \
+    /etc/systemd/system/mambodot-backup-trigger.service
+sudo install --backup=numbered -D -m 0644 \
     system/hosts/fa507xv/etc/systemd/system/mambodot-backup.timer \
     /etc/systemd/system/mambodot-backup.timer
 sudo install --backup=numbered -D -m 0755 \
     system/hosts/fa507xv/usr/local/bin/mambodot-backup \
     /usr/local/bin/mambodot-backup
+sudo install --backup=numbered -D -m 0755 \
+    system/hosts/fa507xv/usr/local/bin/mambodot-insta360-import \
+    /usr/local/bin/mambodot-insta360-import
 sudo install --backup=numbered -D -m 0644 \
     system/hosts/fa507xv/etc/pam.d/hyprlock /etc/pam.d/hyprlock
 sudo install --backup=numbered -D -m 0644 \
@@ -221,7 +231,7 @@ After applying the policy, fully restart Bitwarden, unlock once with the master 
 
 The browser extension does not authenticate with Howdy independently. Its **Unlock with biometrics** action uses Bitwarden Desktop's native-messaging bridge, so the desktop process must be running, logged in, and already unlocked once with the master password or PIN after that process started. Enable desktop system authentication first, keep **Allow browser integration** enabled, then enable **Unlock with biometrics** in the extension. The bridge supports Firefox-family browsers such as Zen; accepting the extension's native-application permission is required.
 
-The current Bitwarden release protects its in-memory vault key with Linux `memfd_secret`, which makes `/sys/power/disk` report `[disabled]` while Bitwarden runs. Because this workstation's root filesystem and swap file are not encrypted, do not force the `mlock` or `keyctl` compatibility backends: either would permit the vault key to enter the unencrypted hibernation image. MamboDot's Hibernate power action closes Bitwarden, waits up to ten seconds for the kernel to restore hibernation, and refuses with a clear error if another holder keeps it disabled; only then does it call `systemctl hibernate`. Reopen Bitwarden and perform the required first master-password or PIN unlock after resume. A direct `systemctl hibernate` still fails while Bitwarden is running. See [Bitwarden issue 21661](https://github.com/bitwarden/clients/issues/21661) for the upstream behavior.
+The current Bitwarden release protects its in-memory vault key with Linux `memfd_secret`, which makes `/sys/power/disk` report `[disabled]` while Bitwarden runs. Because this workstation's root filesystem and swap file are not encrypted, do not force the `mlock` or `keyctl` compatibility backends: either would permit the vault key to enter the unencrypted hibernation image. MamboDot's Hibernate power action closes Bitwarden, resets a KIO-FUSE session only when a KDE I/O worker is stuck uninterruptibly in a FUSE request, waits up to ten seconds for the kernel to restore hibernation, and refuses with a clear error if either safeguard fails; only then does it call `systemctl hibernate`. Reopen Bitwarden and perform the required first master-password or PIN unlock after resume. A direct `systemctl hibernate` bypasses both safeguards and still fails while Bitwarden is running. See [Bitwarden issue 21661](https://github.com/bitwarden/clients/issues/21661) for the upstream behavior.
 
 Each install command leaves a numbered backup beside the target. Restore the appropriate backup from a TTY if login or Hyprlock authentication fails. Changes to SDDM and `/etc/environment` require a fresh login, preferably a reboot. Package upgrades may provide a `.pacnew`; compare it with the tracked policy before replacing either file.
 
@@ -237,21 +247,27 @@ Expect `Power save: off`. Reconnect once if the live device cannot reapply the s
 
 ## Storage mounts
 
-The tracked FA507XV `fstab` resolves every filesystem by UUID, never by the changeable `/dev/sdX` name. The 5 TB ext4 My Passport is the backup disk at `/mnt/Backup`; the 2 TB exFAT SanDisk PortableSSD is the portable working vault at `/mnt/Vault`. Both USB filesystems use `nofail` and systemd automounts, so either disk may be absent during boot. Their five-second device timeout also prevents storage enumeration in Dolphin, KDiskMark, and KDE Places from waiting for systemd's much longer default when an unplugged UUID is requested. The exFAT mount fixes ownership to local UID/GID 1000 so the desktop user can write to it.
+The tracked FA507XV `fstab` resolves every filesystem by UUID, never by the changeable `/dev/sdX` name. The 5 TB ext4 My Passport is the backup disk at `/mnt/Backup`; the 2 TB exFAT SanDisk PortableSSD is the portable working vault at `/mnt/Vault`; and the exFAT Insta360 microSD card is mounted at `/mnt/Insta360Card`. All three removable filesystems use `nofail` and systemd automounts, so they may be absent during boot. Their five-second device timeout also prevents storage enumeration in Dolphin, KDiskMark, and KDE Places from waiting for systemd's much longer default when an unplugged UUID is requested. Both exFAT mounts fix ownership to local UID/GID 1000 so the desktop user can write to them.
 
-The filesystems are also labeled `Backup` and `Vault`, so UDisks and Dolphin show the same names as their stable mountpoints. Labels are one-time on-disk metadata rather than `fstab` settings; change them only while the corresponding filesystem is unmounted, with `e2label` for the ext4 backup disk and `exfatlabel` for the portable exFAT vault. Pika Backup's repository path, Borg's remembered repository location, and `gallery-dl` must follow the backup disk at `/mnt/Backup`; stale recent-file and restored-session entries may continue to mention the former path until those applications replace them. Before applying a changed table, close shells and applications whose current directory is below either old mount, then create the targets and reload systemd:
+The backup and portable SSD filesystems are also labeled `Backup` and `Vault`, so UDisks and Dolphin show the same names as their stable mountpoints. Labels are one-time on-disk metadata rather than `fstab` settings; change them only while the corresponding filesystem is unmounted, with `e2label` for the ext4 backup disk and `exfatlabel` for the portable exFAT vault. The camera card uses its fixed UUID rather than depending on a mutable label. Pika Backup's repository path, Borg's remembered repository location, and `gallery-dl` must follow the backup disk at `/mnt/Backup`; stale recent-file and restored-session entries may continue to mention the former path until those applications replace them. Before applying a changed table, close shells and applications whose current directory is below an affected mount, then create the targets and reload systemd:
 
 ```bash
-sudo mkdir -p /mnt/Backup /mnt/Vault
+sudo mkdir -p /mnt/Backup /mnt/Vault /mnt/Insta360Card
 sudo findmnt --verify --tab-file /etc/fstab
 sudo systemctl daemon-reload
 ```
 
-Use `findmnt /mnt/Backup /mnt/Vault` and `lsblk -f` to confirm the UUID-to-path mapping before writing data. Do not force or lazy-unmount a busy backup repository; close its user first.
+Use `findmnt /mnt/Backup /mnt/Vault /mnt/Insta360Card` and `lsblk -f` to confirm the UUID-to-path mapping before writing data. Do not force or lazy-unmount a busy filesystem; close its user first.
+
+## Insta360 import lifecycle
+
+`mambodot-insta360-import` owns the card-to-Vault transfer. Run its `--dry-run` through `pkexec` first; the preview mounts both exact UUIDs, lists directory and file renames, lists imports, and lists camera files that would be removed, but changes no user data. A normal run migrates `/mnt/Vault/Recordings` to `/mnt/Vault/Insta360` when there is no conflicting destination, normalizes existing camera filenames and older `temp_video_<epoch>.MP4` exports, copies original MP4 videos and JPG/DNG photos, and preserves an unmatched LRV as the only available copy while skipping paired preview proxies.
+
+The deletion boundary is intentionally small. The script syncs Vault and verifies source/destination byte counts before removing exact regular files under the card's `DCIM` tree. It never clears camera metadata outside `DCIM`, never merges conflicting Vault directories, never overwrites a different-size destination, and never force- or lazy-unmounts a busy drive. An interrupted run is repeatable: completed normalized files are recognized by size, rsync partials remain resumable, and no source cleanup starts before the complete batch passes verification. Both drives are synced and normally unmounted at the end; a failed unmount produces a critical do-not-unplug notification.
 
 ## Daily backup lifecycle
 
-`mambodot-backup.timer` owns the complete daily lifecycle at 18:00: check AC power and the exact 5 TB Backup UUID, mount `/mnt/Backup`, run Timeshift and Pika sequentially, sync, and perform a normal unmount. The timer is intentionally not persistent: if the laptop is off at 18:00, that day is skipped instead of replaying the job during boot before the initial Hyprlock password has unlocked GNOME Keyring. The routine stops `mnt-Backup.automount` after a successful unmount so background desktop discovery does not immediately wake the HDD. Vault is outside the script and is never mounted, backed up, or unmounted by this service.
+`mambodot-backup.timer` owns the complete daily lifecycle at 18:00: its static trigger queues the real backup service asynchronously, which checks AC power and the exact 5 TB Backup UUID, mounts `/mnt/Backup`, runs Timeshift and Pika sequentially, stops the automount layer, syncs, and performs a normal unmount. The indirection keeps the calendar timer armed when a simultaneous sleep or hibernate transaction rejects the conflicting backup start; the next day's trigger still runs. The timer is intentionally not persistent: if the laptop is off at 18:00, that day is skipped instead of replaying the job during boot before the initial Hyprlock password has unlocked GNOME Keyring. Identity checks select the real Backup filesystem instead of the overlaid systemd automount record, and stopping `mnt-Backup.automount` before the mount unit prevents that layer from keeping the HDD busy during cleanup. Vault is outside the script and is never mounted, backed up, or unmounted by this service.
 
 Timeshift is the system-recovery layer. Its tracked rsync policy writes to Backup, excludes `/home/kohkohnut-juice/**` and `/root/**`, disables every native schedule, and keeps three daily snapshots. The system timer explicitly creates one `D`-tagged snapshot per run, avoiding a second scheduler and an immediate post-mount UUID metadata race by comparing the mounted block device with the stable UUID symlink. Pika is the encrypted personal-data layer at `/mnt/Backup/pikaBackup`; its application-owned JSON and encryption secret stay outside Git. Disable Pika's internal schedule, enable pruning, and keep 14 daily, 4 weekly, 12 monthly, and 10 yearly archives. The system timer then starts Pika through its D-Bus API and waits for the matching history entry before unmounting. Final success, postponement, interruption, and failure reasons are retained in `journalctl -u mambodot-backup.service` even when the desktop notification is missed.
 
@@ -265,7 +281,7 @@ systemctl status mambodot-backup.timer
 systemctl list-timers mambodot-backup.timer
 ```
 
-Start a full run deliberately with `sudo systemctl start mambodot-backup.service` and follow it with `journalctl -fu mambodot-backup.service`. Stop it with `sudo systemctl stop mambodot-backup.service`; Pika receives `SIGINT`, Borg preserves an incomplete resumable archive, and the cleanup waits before syncing and unmounting. Sleep and shutdown targets conflict with the active service and invoke the same cleanup. The script never creates a missing repository and never force- or lazy-unmounts a busy filesystem. If stopping Pika or unmounting fails, it leaves Backup mounted and sends a critical do-not-unplug notification.
+Start a full run deliberately with `sudo systemctl start mambodot-backup.service` and follow it with `journalctl -fu mambodot-backup.service`. Stop it with `sudo systemctl stop mambodot-backup.service`; Pika receives `SIGINT`, Borg preserves an incomplete resumable archive, and the cleanup waits before syncing and unmounting. An interrupted Timeshift run may retain its private `/run/timeshift/<pid>/backup` mount, so cleanup resolves that mount to the fixed Backup UUID before syncing and normally unmounting it. Sleep and shutdown targets conflict with the active service and invoke the same cleanup; systemd treats status 130 as successful only when the remaining cleanup also succeeds. The script never creates a missing repository and never force- or lazy-unmounts a busy filesystem. If stopping Pika or either unmount fails, it leaves the affected mount in place and sends a critical do-not-unplug notification.
 
 ## Session environment
 
@@ -297,9 +313,9 @@ systemctl --user show-environment |
 
 ## Displays
 
-Hyprland applies one catch-all rule to every current or hot-plugged output: preferred mode, automatic placement, and scale 1. Output removal is handled by the compositor; no listener or external layout daemon is involved. Hyprpaper uses one empty-monitor fallback for every output, and floating-window size steps use the active monitor dimensions rather than a fixed resolution.
+Hyprland applies one catch-all rule to every current or hot-plugged output: preferred mode, automatic placement, and scale 1. The FA507XV profile adds one host-specific exception for `DP-9`, selecting the known Full HD desk display's highest advertised native mode: 1920×1080 at 74.97 Hz. NVIDIA occasionally substitutes a dummy EDID that advertises only 640×480 when the DisplayPort link does not return the real monitor identity; the explicit mode does not change other outputs, but it cannot repair that physical handshake. Output removal is handled by the compositor; no listener or external layout daemon is involved. Hyprpaper uses one empty-monitor fallback for every output, and floating-window size steps use the active monitor dimensions rather than a fixed resolution.
 
-Reload Hyprland for layout and geometry changes. Hyprpaper reads its configuration at startup, so restart it or log in again before testing a changed fallback. Then run `hyprctl monitors all`, connect and disconnect each external display, and confirm placement, wallpaper, and floating-window controls. Review the catch-all rule if hardware needs a different scale, transform, or fixed placement.
+Reload Hyprland for layout and geometry changes. Hyprpaper reads its configuration at startup, so restart it or log in again before testing a changed fallback. Then run `hyprctl monitors all`, connect and disconnect each external display, and confirm placement, wallpaper, and floating-window controls. If `DP-9` reports `Nvidia 0x0000` and only 640×480 remains available, reseat or power-cycle the display cable, dock, and monitor to restore the real EDID; the fixed 1080p rule is a bounded fallback rather than a repair for the physical handshake. Review the catch-all rule if hardware needs a different scale, transform, or fixed placement.
 
 ## AGS shell
 
@@ -340,8 +356,8 @@ Stop the shell target before unlinking `hypr`, which owns its unit files. Unlink
 ## Verify
 
 ```bash
-bash -n script/mambodot.sh script/test.sh script/code-oss/install_extensions.sh dot/script/.local/bin/powermenu.sh system/hosts/fa507xv/usr/local/bin/mambodot-backup
-shellcheck script/mambodot.sh script/test.sh script/code-oss/install_extensions.sh dot/script/.local/bin/powermenu.sh system/hosts/fa507xv/usr/local/bin/mambodot-backup
+bash -n script/mambodot.sh script/test.sh script/code-oss/install_extensions.sh dot/script/.local/bin/powermenu.sh system/hosts/fa507xv/usr/local/bin/mambodot-backup system/hosts/fa507xv/usr/local/bin/mambodot-insta360-import
+shellcheck script/mambodot.sh script/test.sh script/code-oss/install_extensions.sh dot/script/.local/bin/powermenu.sh system/hosts/fa507xv/usr/local/bin/mambodot-backup system/hosts/fa507xv/usr/local/bin/mambodot-insta360-import
 ./script/test.sh
 ./script/mambodot.sh doctor
 find dot/hypr/.config/hypr -name '*.lua' -print0 | xargs -0 -n1 luac -p
@@ -354,9 +370,11 @@ diff -u \
         system/hosts/fa507xv/etc/timeshift/timeshift.json) \
     <(jq 'del(.snapshot_size, .snapshot_count)' /etc/timeshift/timeshift.json)
 diff -u system/hosts/fa507xv/etc/systemd/system/mambodot-backup.service /etc/systemd/system/mambodot-backup.service
+diff -u system/hosts/fa507xv/etc/systemd/system/mambodot-backup-trigger.service /etc/systemd/system/mambodot-backup-trigger.service
 diff -u system/hosts/fa507xv/etc/systemd/system/mambodot-backup.timer /etc/systemd/system/mambodot-backup.timer
 diff -u system/hosts/fa507xv/usr/local/bin/mambodot-backup /usr/local/bin/mambodot-backup
 /usr/local/bin/mambodot-backup --check
+diff -u system/hosts/fa507xv/usr/local/bin/mambodot-insta360-import /usr/local/bin/mambodot-insta360-import
 diff -u system/hosts/fa507xv/etc/pam.d/hyprlock /etc/pam.d/hyprlock
 diff -u system/hosts/fa507xv/etc/pam.d/hyprlock-initial /etc/pam.d/hyprlock-initial
 diff -u system/hosts/fa507xv/etc/pam.d/polkit-1 /etc/pam.d/polkit-1
